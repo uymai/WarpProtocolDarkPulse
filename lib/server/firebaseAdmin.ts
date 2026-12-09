@@ -11,6 +11,19 @@ import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/a
 import { getAuth } from 'firebase-admin/auth';
 import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
+/**
+ * Rebuilds a PEM private key from however it was pasted: with or without the
+ * BEGIN/END lines, with real newlines, literal "\n" sequences, or none at all.
+ */
+export function normalizePrivateKey(raw: string): string {
+  const body = raw
+    .replace(/\\n/g, '\n')
+    .replace(/-----(BEGIN|END) [A-Z ]*PRIVATE KEY-----/g, '')
+    .replace(/\s+/g, '');
+  const lines = body.match(/.{1,64}/g) ?? [];
+  return `-----BEGIN PRIVATE KEY-----\n${lines.join('\n')}\n-----END PRIVATE KEY-----\n`;
+}
+
 function createApp(): App {
   if (getApps().length) return getApp();
 
@@ -35,8 +48,7 @@ function createApp(): App {
     credential: cert({
       projectId: key.project_id,
       clientEmail: key.client_email,
-      // Some hosts store the key with literal "\n" sequences.
-      privateKey: key.private_key?.replace(/\\n/g, '\n'),
+      privateKey: key.private_key ? normalizePrivateKey(key.private_key) : undefined,
     }),
     projectId: key.project_id ?? projectId,
   });
