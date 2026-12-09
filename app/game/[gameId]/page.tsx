@@ -39,8 +39,9 @@ function progressOf(g: GameDocument): number {
 
 const BASE_TITLE = 'Warp Protocol: Dark Pulse';
 
-/** While a game is live, re-read it from the server this often (listener watchdog). */
-const WATCHDOG_MS = 4000;
+/** Watchdog poll interval: starts short, backs off while nothing changes. */
+const WATCHDOG_MIN_MS = 4000;
+const WATCHDOG_MAX_MS = 60000;
 
 export default function GamePage() {
   const { gameId } = useParams<{ gameId: string }>();
@@ -143,23 +144,43 @@ export default function GamePage() {
     game?.phase === 'waiting' || game?.phase === 'placement' || game?.phase === 'playing';
   useEffect(() => {
     if (!gameLive || !gameId) return;
-    let inFlight = false;
-    const t = setInterval(() => {
-      // Skip while hidden, while the listener is clearly alive, and never stack
-      // polls on a hung connection.
-      if (document.visibilityState !== 'visible' || inFlight) return;
-      if (Date.now() - lastListenerUpdateRef.current < WATCHDOG_MS) return;
-      inFlight = true;
+    // Waiting on an opponent is normally quiet, so back off (4s → 60s) between
+    // polls; any listener activity or the tab regaining focus resets to 4s.
+    let delay = WATCHDOG_MIN_MS;
+    let timer: ReturnType<typeof setTimeout>;
+    let lastSeen = lastListenerUpdateRef.current;
+    const schedule = () => {
+      timer = setTimeout(tick, delay);
+    };
+    const tick = () => {
+      if (lastListenerUpdateRef.current !== lastSeen) {
+        lastSeen = lastListenerUpdateRef.current;
+        delay = WATCHDOG_MIN_MS; // listener is alive — no need to poll yet
+        return schedule();
+      }
+      if (document.visibilityState !== 'visible') return schedule();
       fetchGameFromServer(gameId)
         .then(applyGame)
         .catch(() => {
-          /* offline — the next tick tries again */
+          /* offline — try again later */
         })
         .finally(() => {
-          inFlight = false;
+          delay = Math.min(delay * 2, WATCHDOG_MAX_MS);
+          schedule();
         });
-    }, WATCHDOG_MS);
-    return () => clearInterval(t);
+    };
+    const reset = () => {
+      if (document.visibilityState !== 'visible') return;
+      clearTimeout(timer);
+      delay = WATCHDOG_MIN_MS;
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', reset);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', reset);
+    };
   }, [gameLive, gameId]);
 
   // Subscribe to own private board (core positions — never sent to opponent)

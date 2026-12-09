@@ -9,7 +9,7 @@
  */
 import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth } from 'firebase-admin/auth';
-import { getFirestore } from 'firebase-admin/firestore';
+import { getFirestore, type Firestore } from 'firebase-admin/firestore';
 
 function createApp(): App {
   if (getApps().length) return getApp();
@@ -42,8 +42,15 @@ function createApp(): App {
   });
 }
 
-export function adminDb() {
-  return getFirestore(createApp());
+let db: Firestore | null = null;
+export function adminDb(): Firestore {
+  if (!db) {
+    db = getFirestore(createApp());
+    // REST avoids loading gRPC, which noticeably shortens serverless cold starts.
+    // (Not with the emulator: its REST path doesn't support unauthenticated use.)
+    if (!process.env.FIRESTORE_EMULATOR_HOST) db.settings({ preferRest: true });
+  }
+  return db;
 }
 
 export function adminAuth() {

@@ -17,7 +17,8 @@ export async function POST(req: Request, { params }: Params) {
   return handle(async () => {
     const { gameId, action } = await params;
     const uid = await requireUid(req);
-    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    const parsed: unknown = await req.json().catch(() => ({}));
+    const body = (parsed && typeof parsed === 'object' ? parsed : {}) as Record<string, unknown>;
 
     switch (action) {
       case 'join':
@@ -25,7 +26,8 @@ export async function POST(req: Request, { params }: Params) {
       case 'place':
         return { game: await placeBoardAction(gameId, uid, body.cores as PlacedCore[]) };
       case 'fire':
-        return fireShotAction(gameId, uid, Number(body.index));
+        if (typeof body.index !== 'number') throw new GameRuleError('Invalid shot index', 400);
+        return fireShotAction(gameId, uid, body.index);
       case 'forfeit':
         return { game: await forfeitGameAction(gameId, uid) };
       default:
