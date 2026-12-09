@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { subscribeToPlayerId } from '@/lib/uuid';
 import LobbyForm from '@/components/LobbyForm';
+import MyGames from '@/components/MyGames';
 
 export default function Home() {
   const [playerId, setPlayerId] = useState('');
@@ -68,7 +69,10 @@ export default function Home() {
 
       {/* Form */}
       {playerId ? (
-        <LobbyForm playerId={playerId} />
+        <div className="flex flex-col items-center gap-10 w-full">
+          <MyGames playerId={playerId} />
+          <LobbyForm playerId={playerId} />
+        </div>
       ) : authError ? (
         <div className="max-w-sm border border-dp-hit/50 bg-dp-hit/10 text-dp-hit px-3 py-2 text-xs font-mono">
           ⚠ {authError}

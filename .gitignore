@@ -33,3 +33,7 @@ next-env.d.ts
 
 # Firebase emulator logs
 *-debug.log
+
+# Firebase service account keys — never commit
+*firebase-adminsdk*.json
+service-account*.json

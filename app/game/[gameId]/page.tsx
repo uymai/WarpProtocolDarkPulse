@@ -1,24 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { subscribeToPlayerId } from '@/lib/uuid';
 import {
   subscribeToGame,
   subscribeToPrivateBoard,
-  placeBoard,
-  fireShot,
-  resolveShot,
-  joinGame,
   fetchGameFromServer,
 } from '@/lib/firestore';
+import { fireShot, forfeitGame, joinGame, placeBoard } from '@/lib/api';
 import { GameDocument, GamePhase, PlacedCore, CoreType, Orientation, PrivateBoard, Shot } from '@/types/game';
 import {
   CORE_DEFINITIONS,
   buildCellStates,
   cellsForCore,
+  cellName,
   isValidPlacement,
-  isCoreDisabled,
 } from '@/lib/gameLogic';
 import Grid from '@/components/Grid';
 import CorePlacer from '@/components/CorePlacer';
@@ -35,20 +32,16 @@ function progressOf(g: GameDocument): number {
     (g.playerTwo ? 100 : 0) +
     (g.boardOnePlaced ? 10 : 0) +
     (g.boardTwoPlaced ? 10 : 0) +
-    (g.shotsByOne.length + g.shotsByTwo.length) * 2 +
-    (g.pendingShot ? 1 : 0)
+    g.shotsByOne.length +
+    g.shotsByTwo.length
   );
 }
 
-/** Errors from harmless races (the shot was already resolved elsewhere). */
-const BENIGN_RESOLVE_ERRORS = [
-  'No pending shot to resolve',
-  'Shot index already resolved',
-  'Cannot resolve your own shot',
-];
+const BASE_TITLE = 'Warp Protocol: Dark Pulse';
 
-/** While a game is live, re-read it from the server this often (listener watchdog). */
-const WATCHDOG_MS = 4000;
+/** Watchdog poll interval: starts short, backs off while nothing changes. */
+const WATCHDOG_MIN_MS = 4000;
+const WATCHDOG_MAX_MS = 60000;
 
 export default function GamePage() {
   const { gameId } = useParams<{ gameId: string }>();
@@ -67,6 +60,8 @@ export default function GamePage() {
   const [hoverIndex, setHoverIndex] = useState<number | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const [forfeiting, setForfeiting] = useState(false);
+
   // Cell I just clicked, shown immediately while the shot round-trips
   const [firingIndex, setFiringIndex] = useState<number | null>(null);
   // Bumped to tear down and re-create the game listener (e.g. tab became visible again)
@@ -76,16 +71,14 @@ export default function GamePage() {
   const [shotResultTrigger, setShotResultTrigger] = useState(0);
   const [lastShot, setLastShot] = useState<Shot | null>(null);
   const [lastShotCoreDisabled, setLastShotCoreDisabled] = useState(false);
-  const prevShotsLengthRef = useRef<number>(0);
+  // null until the first game load, so reopening a game doesn't replay an old result
+  const prevShotsLengthRef = useRef<number | null>(null);
 
   // Clipboard copy state
   const [copied, setCopied] = useState(false);
 
   // Auto-join guard — prevent duplicate join attempts
   const autoJoinAttemptedRef = useRef(false);
-  // Auto-resolve guard — the pending shot (index:timestamp) currently being resolved,
-  // so each shot is resolved exactly once even if snapshots arrive in quick succession.
-  const resolvingKeyRef = useRef<string | null>(null);
   // When the real-time listener last delivered anything (watchdog only polls if it goes quiet)
   const lastListenerUpdateRef = useRef(0);
 
@@ -139,33 +132,55 @@ export default function GamePage() {
     };
   }, []);
 
+  /** Apply a game state from the server (API response or poll), never going backwards. */
+  function applyGame(fresh: GameDocument | null) {
+    if (!fresh) return;
+    setGame((cur) => (cur && progressOf(fresh) < progressOf(cur) ? cur : fresh));
+  }
+
   // Watchdog: while the game is live and the listener has been silent for a few
-  // seconds, poll the server. If the listener has stalled, this un-sticks the
-  // game; for the defender it also re-triggers a failed resolve.
+  // seconds, poll the server, so a stalled listener can't hide the opponent's move.
   const gameLive =
     game?.phase === 'waiting' || game?.phase === 'placement' || game?.phase === 'playing';
   useEffect(() => {
     if (!gameLive || !gameId) return;
-    let inFlight = false;
-    const t = setInterval(() => {
-      // Skip while hidden, while the listener is clearly alive, and never stack
-      // polls on a hung connection.
-      if (document.visibilityState !== 'visible' || inFlight) return;
-      if (Date.now() - lastListenerUpdateRef.current < WATCHDOG_MS) return;
-      inFlight = true;
+    // Waiting on an opponent is normally quiet, so back off (4s → 60s) between
+    // polls; any listener activity or the tab regaining focus resets to 4s.
+    let delay = WATCHDOG_MIN_MS;
+    let timer: ReturnType<typeof setTimeout>;
+    let lastSeen = lastListenerUpdateRef.current;
+    const schedule = () => {
+      timer = setTimeout(tick, delay);
+    };
+    const tick = () => {
+      if (lastListenerUpdateRef.current !== lastSeen) {
+        lastSeen = lastListenerUpdateRef.current;
+        delay = WATCHDOG_MIN_MS; // listener is alive — no need to poll yet
+        return schedule();
+      }
+      if (document.visibilityState !== 'visible') return schedule();
       fetchGameFromServer(gameId)
-        .then((fresh) => {
-          if (!fresh) return;
-          setGame((cur) => (cur && progressOf(fresh) < progressOf(cur) ? cur : fresh));
-        })
+        .then(applyGame)
         .catch(() => {
-          /* offline — the next tick tries again */
+          /* offline — try again later */
         })
         .finally(() => {
-          inFlight = false;
+          delay = Math.min(delay * 2, WATCHDOG_MAX_MS);
+          schedule();
         });
-    }, WATCHDOG_MS);
-    return () => clearInterval(t);
+    };
+    const reset = () => {
+      if (document.visibilityState !== 'visible') return;
+      clearTimeout(timer);
+      delay = WATCHDOG_MIN_MS;
+      schedule();
+    };
+    schedule();
+    document.addEventListener('visibilitychange', reset);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', reset);
+    };
   }, [gameLive, gameId]);
 
   // Subscribe to own private board (core positions — never sent to opponent)
@@ -188,34 +203,13 @@ export default function GamePage() {
       !autoJoinAttemptedRef.current
     ) {
       autoJoinAttemptedRef.current = true;
-      joinGame(gameId, playerId).catch((e: unknown) => {
-        setError(e instanceof Error ? e.message : 'Failed to join game.');
-      });
+      joinGame(gameId)
+        .then(applyGame)
+        .catch((e: unknown) => {
+          setError(e instanceof Error ? e.message : 'Failed to join game.');
+        });
     }
   }, [game, playerId, gameId]);
-
-  // Auto-resolve pending shots: when the opponent fires, resolve using our private board
-  useEffect(() => {
-    if (!game || !playerId || !privateBoard) return;
-    const pending = game.pendingShot;
-    if (!pending) {
-      resolvingKeyRef.current = null;
-      return;
-    }
-    // Only the DEFENDER resolves — not the shooter
-    if (pending.shooterId === playerId) return;
-    const key = `${pending.index}:${pending.timestamp}`;
-    if (resolvingKeyRef.current === key) return;
-
-    resolvingKeyRef.current = key;
-    resolveShot(gameId, playerId, privateBoard).catch((e: unknown) => {
-      const message = e instanceof Error ? e.message : 'Failed to resolve shot.';
-      if (BENIGN_RESOLVE_ERRORS.includes(message)) return;
-      // Allow a retry: the next listener update or watchdog tick re-runs this effect.
-      resolvingKeyRef.current = null;
-      setError(message);
-    });
-  }, [game?.pendingShot, playerId, privateBoard, gameId]);
 
   // Detect new resolved shot for notification (shots I fired that are now resolved)
   useEffect(() => {
@@ -223,6 +217,11 @@ export default function GamePage() {
     const isPlayerOne = game.playerOne === playerId;
     const myShots = isPlayerOne ? game.shotsByOne : game.shotsByTwo;
 
+    if (prevShotsLengthRef.current === null) {
+      // First load (e.g. coming back to the game later): don't replay an old result.
+      prevShotsLengthRef.current = myShots.length;
+      return;
+    }
     if (myShots.length > prevShotsLengthRef.current && myShots.length > 0) {
       const shot = myShots[myShots.length - 1];
       // Determine if the core I just hit is now fully disabled (from shot count)
@@ -324,7 +323,7 @@ export default function GamePage() {
     if (!isValidPlacement(stagedCores) || submitting) return;
     setSubmitting(true);
     try {
-      await placeBoard(gameId, playerId, stagedCores);
+      applyGame(await placeBoard(gameId, stagedCores));
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Failed to place board.');
     } finally {
@@ -335,18 +334,11 @@ export default function GamePage() {
   async function handleAttackClick(index: number) {
     if (!game || game.currentTurn !== playerId) return;
     if (myShots.some((s) => s.index === index)) return;
-    // Prevent firing while a shot is in flight or pending resolution
-    if (game.pendingShot !== null || firingIndex !== null) return;
+    if (firingIndex !== null) return; // one shot in flight at a time
     setFiringIndex(index);
     try {
-      await fireShot(gameId, playerId, index);
-      // Reflect the shot locally right away: if our listener is stale we'd
-      // otherwise keep showing "your turn" for a shot that's already in.
-      setGame((cur) =>
-        cur && cur.pendingShot === null && cur.currentTurn === playerId
-          ? { ...cur, pendingShot: { index, shooterId: playerId, timestamp: Date.now() } }
-          : cur
-      );
+      const { game: updated } = await fireShot(gameId, index);
+      applyGame(updated);
     } catch (e: unknown) {
       setError(e instanceof Error ? e.message : 'Shot failed.');
     } finally {
@@ -354,12 +346,40 @@ export default function GamePage() {
     }
   }
 
-  // Cell to highlight on the attack grid: the one just clicked, or my unresolved shot
-  const targetingIndex =
-    firingIndex ??
-    (game?.pendingShot && game.pendingShot.shooterId === playerId
-      ? game.pendingShot.index
-      : null);
+  async function handleForfeit() {
+    if (!game || forfeiting) return;
+    const prompt =
+      game.phase === 'waiting'
+        ? 'Cancel this protocol? Nobody has joined yet.'
+        : 'Forfeit this game? Your opponent will be declared the winner.';
+    if (!window.confirm(prompt)) return;
+    setForfeiting(true);
+    try {
+      applyGame(await forfeitGame(gameId));
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to forfeit.');
+    } finally {
+      setForfeiting(false);
+    }
+  }
+
+  // Tab title: make it obvious from another tab when it's your move.
+  const isMyMove = game?.phase === 'playing' && game.currentTurn === playerId;
+  const needsMyPlacement = game?.phase === 'placement' && !!playerSlot && !myBoardPlaced;
+  useEffect(() => {
+    document.title = isMyMove
+      ? `⚡ YOUR MOVE — ${BASE_TITLE}`
+      : needsMyPlacement
+      ? `⚡ DEPLOY CORES — ${BASE_TITLE}`
+      : BASE_TITLE;
+    return () => {
+      document.title = BASE_TITLE;
+    };
+  }, [isMyMove, needsMyPlacement]);
+
+  // The opponent's most recent shot, so you can see what happened while you were away
+  const lastEnemyShot =
+    opponentShots.length > 0 ? opponentShots[opponentShots.length - 1] : null;
 
   async function copyInviteLink() {
     const url = `${window.location.origin}/game/${gameId}`;
@@ -450,12 +470,23 @@ export default function GamePage() {
             Dark Pulse
           </span>
         </div>
-        <button
-          onClick={() => router.push('/')}
-          className="text-dp-text/30 hover:text-dp-text/70 text-xs font-mono transition-colors"
-        >
-          ← EXIT
-        </button>
+        <div className="flex items-center gap-4">
+          {playerSlot && game.phase !== 'finished' && (
+            <button
+              onClick={handleForfeit}
+              disabled={forfeiting}
+              className="text-dp-hit/40 hover:text-dp-hit text-xs font-mono transition-colors"
+            >
+              {game.phase === 'waiting' ? 'CANCEL' : 'FORFEIT'}
+            </button>
+          )}
+          <button
+            onClick={() => router.push('/')}
+            className="text-dp-text/30 hover:text-dp-text/70 text-xs font-mono transition-colors"
+          >
+            ← YOUR GAMES
+          </button>
+        </div>
       </header>
 
       <GameStatusBar
@@ -464,7 +495,13 @@ export default function GamePage() {
         playerId={playerId}
         winner={game.winner}
         playerOneId={game.playerOne}
-        pendingShooterId={firingIndex !== null ? playerId : game.pendingShot?.shooterId ?? null}
+        firing={firingIndex !== null}
+        forfeitedBy={game.forfeitedBy}
+        lastEnemyShot={
+          lastEnemyShot
+            ? `${cellName(lastEnemyShot.index)} — ${lastEnemyShot.hit ? 'HIT' : 'MISS'}`
+            : null
+        }
       />
 
       {/* Shot result overlay */}
@@ -634,18 +671,16 @@ export default function GamePage() {
                 mode={
                   game.phase === 'playing' &&
                   game.currentTurn === playerId &&
-                  game.pendingShot === null &&
                   firingIndex === null
                     ? 'attack'
                     : 'view'
                 }
                 onCellClick={handleAttackClick}
-                pendingCells={targetingIndex !== null ? [targetingIndex] : []}
+                pendingCells={firingIndex !== null ? [firingIndex] : []}
                 pendingValid
                 disabled={
                   game.currentTurn !== playerId ||
                   game.phase !== 'playing' ||
-                  game.pendingShot !== null ||
                   firingIndex !== null
                 }
                 label="TARGET SYSTEM"

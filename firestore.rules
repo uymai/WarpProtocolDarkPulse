@@ -1,66 +1,27 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+    // All game state is written by the server (Next.js API routes using the
+    // Firebase Admin SDK, which bypasses these rules). Clients only read.
     match /games/{gameId} {
 
-      // ── Helpers ────────────────────────────────────────────────────────────
-      function isAuthenticated() {
-        return request.auth != null;
-      }
+      // Any signed-in player may open a single game by ID (needed to join from
+      // an invite link). The game document holds no secrets — core positions
+      // live in the private /boards sub-collection below.
+      allow get: if request.auth != null;
 
-      function isParticipant(gameData) {
-        return request.auth.uid == gameData.playerOne
-            || request.auth.uid == gameData.playerTwo;
-      }
+      // Listing is limited to games the caller is seated in ("your games"),
+      // so nobody can enumerate other people's games.
+      allow list: if request.auth != null
+        && request.auth.uid in resource.data.players;
 
-      // ── Main game document ─────────────────────────────────────────────────
+      allow write: if false;
 
-      // Any signed-in player may read a game: a joining player has to read it
-      // before they are a participant. The game document holds no secrets —
-      // core positions live in the private /boards sub-collection below.
-      allow read: if isAuthenticated();
-
-      // Create: creator must be playerOne; safe initial state.
-      allow create: if isAuthenticated()
-        && request.resource.data.playerOne == request.auth.uid
-        && request.resource.data.playerTwo == null
-        && request.resource.data.phase == 'waiting'
-        && request.resource.data.winner == null
-        && request.resource.data.currentTurn == null
-        && request.resource.data.pendingShot == null
-        && request.resource.data.boardOnePlaced == false
-        && request.resource.data.boardTwoPlaced == false
-        && request.resource.data.shotsByOne.size() == 0
-        && request.resource.data.shotsByTwo.size() == 0;
-
-      // Join: a second, different player claims the empty seat of a waiting game.
-      allow update: if isAuthenticated()
-        && resource.data.phase == 'waiting'
-        && resource.data.playerTwo == null
-        && resource.data.playerOne != request.auth.uid
-        && request.resource.data.playerTwo == request.auth.uid
-        && request.resource.data.phase == 'placement'
-        && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['playerTwo', 'phase']);
-
-      // Gameplay: participants may update, but never reassign the seats.
-      allow update: if isAuthenticated()
-        && isParticipant(resource.data)
-        && request.resource.data.playerOne == resource.data.playerOne
-        && request.resource.data.playerTwo == resource.data.playerTwo;
-
-      // ── Private board sub-collection ───────────────────────────────────────
-      // Each player's core positions are stored here. Only that player can
-      // read their own board — the opponent has no access at all. A board can
-      // only be written once, by a participant, during the placement phase.
+      // Each player's core positions. Only that player can read them; only
+      // the server writes them.
       match /boards/{playerId} {
-        allow read: if isAuthenticated() && request.auth.uid == playerId;
-
-        allow create: if isAuthenticated()
-          && request.auth.uid == playerId
-          && request.resource.data.playerId == playerId
-          && isParticipant(get(/databases/$(database)/documents/games/$(gameId)).data)
-          && get(/databases/$(database)/documents/games/$(gameId)).data.phase == 'placement';
+        allow read: if request.auth != null && request.auth.uid == playerId;
+        allow write: if false;
       }
     }
   }
