@@ -8,6 +8,8 @@ interface GameStatusBarProps {
   playerId: string;
   winner: string | null;
   playerOneId: string | null;
+  /** Shooter of a shot still awaiting resolution, if any. */
+  pendingShooterId?: string | null;
 }
 
 export default function GameStatusBar({
@@ -16,6 +18,7 @@ export default function GameStatusBar({
   playerId,
   winner,
   playerOneId,
+  pendingShooterId = null,
 }: GameStatusBarProps) {
   if (phase === 'finished') {
     const isWinner = winner === playerId;
@@ -40,6 +43,22 @@ export default function GameStatusBar({
   }
 
   if (phase === 'playing') {
+    // A shot in flight blocks everyone until the defender resolves it — say so,
+    // rather than claiming it's the shooter's turn while the grid is locked.
+    if (pendingShooterId) {
+      const mine = pendingShooterId === playerId;
+      return (
+        <div className="w-full py-2 px-6 flex items-center justify-center gap-3 border-b border-dp-border">
+          <div className="w-2 h-2 rounded-full bg-dp-accent/60 animate-ping" />
+          <span
+            className="font-orbitron tracking-widest uppercase text-sm text-dp-accent/70"
+            style={{ fontFamily: 'Orbitron, sans-serif', fontSize: '0.75rem' }}
+          >
+            {mine ? 'SHOT FIRED — AWAITING IMPACT REPORT' : 'INCOMING FIRE — ASSESSING DAMAGE'}
+          </span>
+        </div>
+      );
+    }
     const isMyTurn = currentTurn === playerId;
     return (
       <div
