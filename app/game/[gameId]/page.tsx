@@ -32,15 +32,22 @@ const PHASE_ORDER: GamePhase[] = ['waiting', 'placement', 'playing', 'finished']
 function progressOf(g: GameDocument): number {
   return (
     PHASE_ORDER.indexOf(g.phase) * 1000 +
+    (g.playerTwo ? 100 : 0) +
+    (g.boardOnePlaced ? 10 : 0) +
+    (g.boardTwoPlaced ? 10 : 0) +
     (g.shotsByOne.length + g.shotsByTwo.length) * 2 +
     (g.pendingShot ? 1 : 0)
   );
 }
 
 /** Errors from harmless races (the shot was already resolved elsewhere). */
-const BENIGN_RESOLVE_ERRORS = ['No pending shot to resolve', 'Shot index already resolved'];
+const BENIGN_RESOLVE_ERRORS = [
+  'No pending shot to resolve',
+  'Shot index already resolved',
+  'Cannot resolve your own shot',
+];
 
-/** While waiting on the opponent, re-read the game from the server this often. */
+/** While a game is live, re-read it from the server this often (listener watchdog). */
 const WATCHDOG_MS = 4000;
 
 export default function GamePage() {
@@ -79,6 +86,8 @@ export default function GamePage() {
   // Auto-resolve guard — the pending shot (index:timestamp) currently being resolved,
   // so each shot is resolved exactly once even if snapshots arrive in quick succession.
   const resolvingKeyRef = useRef<string | null>(null);
+  // When the real-time listener last delivered anything (watchdog only polls if it goes quiet)
+  const lastListenerUpdateRef = useRef(0);
 
   // Init player ID via Firebase Anonymous Auth
   useEffect(() => {
@@ -98,7 +107,14 @@ export default function GamePage() {
     const unsub = subscribeToGame(
       gameId,
       (g) => {
-        setGame(g);
+        // Like the watchdog, never let a late snapshot roll the game backwards.
+        lastListenerUpdateRef.current = Date.now();
+        // A re-created listener can briefly report "missing" from an empty
+        // offline cache; keep the game we already have in that case.
+        setGame((cur) => {
+          if (!g) return cur;
+          return cur && progressOf(g) < progressOf(cur) ? cur : g;
+        });
         setLoading(false);
       },
       (err) => {
@@ -123,14 +139,20 @@ export default function GamePage() {
     };
   }, []);
 
-  // Watchdog: while the game is live, poll the server. If the listener has gone
-  // quiet, this un-sticks the game; for the defender it also re-triggers a
-  // failed resolve. One small read every few seconds per player.
-  const gameLive = game?.phase === 'placement' || game?.phase === 'playing';
+  // Watchdog: while the game is live and the listener has been silent for a few
+  // seconds, poll the server. If the listener has stalled, this un-sticks the
+  // game; for the defender it also re-triggers a failed resolve.
+  const gameLive =
+    game?.phase === 'waiting' || game?.phase === 'placement' || game?.phase === 'playing';
   useEffect(() => {
     if (!gameLive || !gameId) return;
+    let inFlight = false;
     const t = setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+      // Skip while hidden, while the listener is clearly alive, and never stack
+      // polls on a hung connection.
+      if (document.visibilityState !== 'visible' || inFlight) return;
+      if (Date.now() - lastListenerUpdateRef.current < WATCHDOG_MS) return;
+      inFlight = true;
       fetchGameFromServer(gameId)
         .then((fresh) => {
           if (!fresh) return;
@@ -138,6 +160,9 @@ export default function GamePage() {
         })
         .catch(() => {
           /* offline — the next tick tries again */
+        })
+        .finally(() => {
+          inFlight = false;
         });
     }, WATCHDOG_MS);
     return () => clearInterval(t);
@@ -147,10 +172,11 @@ export default function GamePage() {
   useEffect(() => {
     if (!gameId || !playerId) return;
     const unsub = subscribeToPrivateBoard(gameId, playerId, (board) => {
-      setPrivateBoard(board);
+      // Keep a board we already have if a fresh listener briefly reports none.
+      setPrivateBoard((cur) => board ?? cur);
     });
     return unsub;
-  }, [gameId, playerId]);
+  }, [gameId, playerId, listenerEpoch]);
 
   // Auto-join when arriving via invite link during waiting phase
   useEffect(() => {
