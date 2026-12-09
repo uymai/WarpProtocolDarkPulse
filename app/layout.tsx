@@ -1,9 +1,12 @@
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import './globals.css';
 
 export const metadata: Metadata = {
   title: 'Warp Protocol: Dark Pulse',
   description: 'Neural grid warfare. Disable their cores before they disable yours.',
+};
+
+export const viewport: Viewport = {
   themeColor: '#050c14',
 };
 

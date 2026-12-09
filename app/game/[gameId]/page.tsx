@@ -53,19 +53,25 @@ export default function GamePage() {
 
   // Auto-join guard — prevent duplicate join attempts
   const autoJoinAttemptedRef = useRef(false);
-  // Auto-resolve guard — prevent duplicate resolve attempts for same pending shot
-  const resolvingRef = useRef(false);
+  // Auto-resolve guard — the pending shot (index:timestamp) currently being resolved,
+  // so each shot is resolved exactly once even if snapshots arrive in quick succession.
+  const resolvingKeyRef = useRef<string | null>(null);
 
   // Init player ID via Firebase Anonymous Auth
   useEffect(() => {
-    return subscribeToPlayerId((uid) => {
-      if (uid) setPlayerId(uid);
-    });
+    return subscribeToPlayerId(
+      (uid) => setPlayerId(uid),
+      (message) => {
+        setError(message);
+        setLoading(false);
+      }
+    );
   }, []);
 
-  // Subscribe to main game document
+  // Subscribe to main game document. Waits for auth: Firestore rules reject
+  // unauthenticated reads, and a rejected listener is never retried.
   useEffect(() => {
-    if (!gameId) return;
+    if (!gameId || !playerId) return;
     const unsub = subscribeToGame(
       gameId,
       (g) => {
@@ -78,7 +84,7 @@ export default function GamePage() {
       }
     );
     return unsub;
-  }, [gameId]);
+  }, [gameId, playerId]);
 
   // Subscribe to own private board (core positions — never sent to opponent)
   useEffect(() => {
@@ -110,16 +116,17 @@ export default function GamePage() {
     if (!game || !playerId || !privateBoard) return;
     const pending = game.pendingShot;
     if (!pending) {
-      resolvingRef.current = false;
+      resolvingKeyRef.current = null;
       return;
     }
     // Only the DEFENDER resolves — not the shooter
     if (pending.shooterId === playerId) return;
-    if (resolvingRef.current) return;
+    const key = `${pending.index}:${pending.timestamp}`;
+    if (resolvingKeyRef.current === key) return;
 
-    resolvingRef.current = true;
+    resolvingKeyRef.current = key;
     resolveShot(gameId, playerId, privateBoard).catch((e: unknown) => {
-      resolvingRef.current = false;
+      resolvingKeyRef.current = null;
       setError(e instanceof Error ? e.message : 'Failed to resolve shot.');
     });
   }, [game?.pendingShot, playerId, privateBoard, gameId]);
@@ -259,6 +266,19 @@ export default function GamePage() {
   }
 
   // --- Render ---
+
+  if (!playerId && error) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center gap-4 px-6">
+        <div className="max-w-md border border-dp-hit/50 bg-dp-hit/10 text-dp-hit px-3 py-2 text-xs font-mono">
+          ⚠ {error}
+        </div>
+        <button onClick={() => router.push('/')} className="btn-cyber text-xs">
+          RETURN TO BASE
+        </button>
+      </div>
+    );
+  }
 
   if (loading || !playerId) {
     return (

@@ -234,16 +234,18 @@ export function subscribeToPrivateBoard(
 
 export function subscribeToGame(
   gameId: string,
-  callback: (game: GameDocument) => void,
+  callback: (game: GameDocument | null) => void,
   onError?: (error: Error) => void
 ): Unsubscribe {
   const ref = doc(db, GAMES, gameId);
   return onSnapshot(
     ref,
     (snap) => {
-      if (snap.exists()) {
-        callback(toGameDocument(snap.id, snap.data() as Record<string, unknown>));
-      }
+      callback(
+        snap.exists()
+          ? toGameDocument(snap.id, snap.data() as Record<string, unknown>)
+          : null
+      );
     },
     onError
   );

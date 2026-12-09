@@ -30,3 +30,6 @@ next-env.d.ts
 *.swo
 .idea/
 .vscode/
+
+# Firebase emulator logs
+*-debug.log
