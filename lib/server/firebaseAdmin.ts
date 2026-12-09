@@ -1,0 +1,51 @@
+/**
+ * Firebase Admin SDK — server only (API routes). Bypasses Firestore rules, so it
+ * is the only thing allowed to write game state.
+ *
+ * Credentials: set FIREBASE_SERVICE_ACCOUNT_KEY to the full JSON of a service
+ * account key (Firebase Console → Project settings → Service accounts →
+ * Generate new private key). For the local emulators no key is needed: set
+ * FIRESTORE_EMULATOR_HOST and FIREBASE_AUTH_EMULATOR_HOST instead.
+ */
+import { cert, getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
+import { getAuth } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
+
+function createApp(): App {
+  if (getApps().length) return getApp();
+
+  const projectId = process.env.NEXT_PUBLIC_FIREBASE_PROJECT_ID;
+  const usingEmulators =
+    !!process.env.FIRESTORE_EMULATOR_HOST && !!process.env.FIREBASE_AUTH_EMULATOR_HOST;
+  if (usingEmulators) return initializeApp({ projectId });
+
+  const raw = process.env.FIREBASE_SERVICE_ACCOUNT_KEY;
+  if (!raw) {
+    throw new Error(
+      'FIREBASE_SERVICE_ACCOUNT_KEY is not set. Add a Firebase service account key to the server environment.'
+    );
+  }
+  let key: { project_id?: string; client_email?: string; private_key?: string };
+  try {
+    key = JSON.parse(raw);
+  } catch {
+    throw new Error('FIREBASE_SERVICE_ACCOUNT_KEY is not valid JSON (paste the whole key file).');
+  }
+  return initializeApp({
+    credential: cert({
+      projectId: key.project_id,
+      clientEmail: key.client_email,
+      // Some hosts store the key with literal "\n" sequences.
+      privateKey: key.private_key?.replace(/\\n/g, '\n'),
+    }),
+    projectId: key.project_id ?? projectId,
+  });
+}
+
+export function adminDb() {
+  return getFirestore(createApp());
+}
+
+export function adminAuth() {
+  return getAuth(createApp());
+}

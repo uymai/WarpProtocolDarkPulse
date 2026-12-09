@@ -43,25 +43,18 @@ export interface PrivateBoard {
   cores: PlacedCore[];
 }
 
-/**
- * A shot fired by the attacker that has not yet been resolved by the defender.
- * The attacker only records the cell index; hit/miss is determined by the defender
- * reading their own PrivateBoard, preventing the attacker from fabricating hits.
- */
-export interface PendingShot {
-  index: number;
-  shooterId: string;
-  timestamp: number;
-}
-
 export type GamePhase = 'waiting' | 'placement' | 'playing' | 'finished';
 
 export interface GameDocument {
   gameId: string;
   phase: GamePhase;
   createdAt: number;
+  /** Last time any player acted (ms since epoch). */
+  updatedAt: number;
   playerOne: string | null;
   playerTwo: string | null;
+  /** UIDs of the seated players — lets a player query "my games". */
+  players: string[];
   /** True once playerOne has submitted their board placement. */
   boardOnePlaced: boolean;
   /** True once playerTwo has submitted their board placement. */
@@ -69,12 +62,10 @@ export interface GameDocument {
   shotsByOne: Shot[];
   shotsByTwo: Shot[];
   currentTurn: string | null;
+  /** Winner's UID; null while playing, or if the game was abandoned before it started. */
   winner: string | null;
-  /**
-   * A shot fired but not yet resolved. The defending player's client reads this,
-   * checks their private board, and writes the result via resolveShot().
-   */
-  pendingShot: PendingShot | null;
+  /** UID of a player who forfeited or abandoned the game, if any. */
+  forfeitedBy: string | null;
 }
 
 export interface CellState {

@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { createGame, joinGame } from '@/lib/firestore';
+import { createGame, joinGame } from '@/lib/api';
 
 interface LobbyFormProps {
   playerId: string;
@@ -19,22 +19,23 @@ export default function LobbyForm({ playerId }: LobbyFormProps) {
     setCreating(true);
     setError(null);
     try {
-      const gameId = await createGame(playerId);
-      router.push(`/game/${gameId}`);
-    } catch (e) {
-      setError('Failed to create game. Check your connection.');
+      const game = await createGame();
+      router.push(`/game/${game.gameId}`);
+    } catch (e: unknown) {
+      setError(e instanceof Error ? e.message : 'Failed to create game. Check your connection.');
       setCreating(false);
     }
   }
 
   async function handleJoin(e: React.FormEvent) {
     e.preventDefault();
-    const code = joinCode.trim();
+    // Accept a bare code or a pasted invite link.
+    const code = joinCode.trim().replace(/^.*\/game\//, '').replace(/[/?#].*$/, '');
     if (!code) return;
     setJoining(true);
     setError(null);
     try {
-      await joinGame(code, playerId);
+      await joinGame(code);
       router.push(`/game/${code}`);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : 'Failed to join game.';

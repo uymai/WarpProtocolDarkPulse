@@ -33,6 +33,7 @@ NEXT_PUBLIC_FIREBASE_PROJECT_ID=
 NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=
 NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
 NEXT_PUBLIC_FIREBASE_APP_ID=
+FIREBASE_SERVICE_ACCOUNT_KEY=   # server only: full service-account JSON (never commit)
 ```
 
 ## Project Structure
@@ -42,16 +43,22 @@ app/                        # Next.js App Router pages
   page.tsx                  # Lobby/home page
   layout.tsx                # Root layout (fonts, global styles)
   game/[gameId]/page.tsx    # Dynamic game page
+  api/games/...             # Server API: create / join / place / fire / forfeit
 components/                 # React UI components
   CorePlacer.tsx            # Core placement UI during setup phase
   CoreStatusPanel.tsx       # Shows remaining cores for each player
   GameStatusBar.tsx         # Turn indicator and game status
   Grid.tsx                  # 10x10 interactive game grid
   LobbyForm.tsx             # Create/join game form
+  MyGames.tsx               # "Your games" list on the home page
   ShotResult.tsx            # Hit/miss feedback display
 lib/                        # Utilities and business logic
   firebase.ts               # Firebase app initialization
-  firestore.ts              # Firestore CRUD operations
+  api.ts                    # Client → server game actions (all writes)
+  firestore.ts              # Client Firestore reads/subscriptions (read-only)
+  gameDoc.ts                # Firestore data → GameDocument normalization
+  gameRules.ts              # Authoritative move rules, applied server-side
+  server/                   # Admin SDK init, auth check, transactional actions
   gameLogic.ts              # Game rules, win conditions, shot resolution
   uuid.ts                   # Player identity via Firebase Anonymous Auth
 types/
@@ -68,12 +75,12 @@ types/
 
 **Game phases**: `waiting` → `placement` → `playing` → `finished`
 
-**State management**: All game state lives in Firestore. Components subscribe to real-time updates via Firestore listeners. Player identity is the Firebase Anonymous Auth UID. Core positions are stored privately in `games/{gameId}/boards/{playerId}`; the attacker writes a `pendingShot` and the defender's client resolves hit/miss.
+**State management**: All game state lives in Firestore. Components subscribe to real-time updates via Firestore listeners. Player identity is the Firebase Anonymous Auth UID. Play is asynchronous: every move is a POST to the Next.js API (`app/api/games`), which verifies the Firebase ID token, applies `lib/gameRules.ts` in an Admin SDK transaction, and resolves shots against the defender's private board (`games/{gameId}/boards/{playerId}`) — the opponent doesn't need to be online. Clients only read.
 
 ## Key Architectural Notes
 
 - Player identity comes from Firebase Anonymous Auth — **Anonymous sign-in must be enabled** in Firebase Console → Authentication → Sign-in method. Two tabs in the same browser share one identity; use a second browser or incognito window for local testing.
-- Firestore security rules (`firestore.rules`) require auth, let only participants write, and keep boards private. Deploy them with `npx firebase-tools deploy --only firestore:rules --project <your-project-id>` after any change.
-- Local testing without a Firebase project: run `npx firebase-tools emulators:start --only auth,firestore --project demo-warp`, then start the app with `NEXT_PUBLIC_USE_FIREBASE_EMULATOR=true NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-warp NEXT_PUBLIC_FIREBASE_API_KEY=fake npm run dev`.
+- Firestore security rules (`firestore.rules`) make clients read-only: anyone signed in can open a game by ID, players can list only their own games, and boards are readable only by their owner. All writes come from the server (Admin SDK bypasses rules). Deploy them with `npx firebase-tools deploy --only firestore:rules --project <your-project-id>` after any change.
+- Local testing without a Firebase project: run `npx firebase-tools emulators:start --only auth,firestore --project demo-warp`, then start the app with `NEXT_PUBLIC_USE_FIREBASE_EMULATOR=true FIRESTORE_EMULATOR_HOST=127.0.0.1:8080 FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099 NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-warp NEXT_PUBLIC_FIREBASE_API_KEY=fake npm run dev`.
 - Path alias `@/*` maps to the project root (configured in `tsconfig.json`).
 - Fonts: Orbitron for display text, Share Tech Mono for monospace.

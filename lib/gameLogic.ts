@@ -42,6 +42,11 @@ export const CORE_DEFINITIONS: CoreDefinition[] = [
 ];
 
 export const GRID_SIZE = 10;
+
+/** Human-readable cell name, e.g. 0 → "A1", 23 → "D3". */
+export function cellName(index: number): string {
+  return `${'ABCDEFGHIJ'[index % GRID_SIZE]}${Math.floor(index / GRID_SIZE) + 1}`;
+}
 export const REQUIRED_CORE_IDS: CoreType[] = [
   'pulse_core',
   'dark_core_a',
@@ -78,20 +83,30 @@ export function cellsForCore(
  * - Each core's cells are valid (no out-of-bounds, no row-wrap)
  */
 export function isValidPlacement(cores: PlacedCore[]): boolean {
-  const ids = cores.map((c) => c.id);
+  if (!Array.isArray(cores) || cores.length !== REQUIRED_CORE_IDS.length) return false;
+  const ids = cores.map((c) => c?.id);
   for (const required of REQUIRED_CORE_IDS) {
     if (!ids.includes(required)) return false;
   }
 
   const allCells = new Set<number>();
   for (const core of cores) {
+    if (!core || !Array.isArray(core.cells)) return false;
     for (const cell of core.cells) {
+      if (!Number.isInteger(cell)) return false;
       if (cell < 0 || cell >= GRID_SIZE * GRID_SIZE) return false;
       if (allCells.has(cell)) return false;
       allCells.add(cell);
     }
     const def = CORE_DEFINITIONS.find((d) => d.id === core.id);
     if (!def || core.cells.length !== def.size) return false;
+    // Cells must form one straight, unbroken line in the stated orientation.
+    if (core.orientation !== 'horizontal' && core.orientation !== 'vertical') return false;
+    const sorted = [...core.cells].sort((a, b) => a - b);
+    const expected = cellsForCore(sorted[0], def.size, core.orientation);
+    if (expected.length !== sorted.length || expected.some((c, i) => c !== sorted[i])) {
+      return false;
+    }
   }
   return true;
 }
