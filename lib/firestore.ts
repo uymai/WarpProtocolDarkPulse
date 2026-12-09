@@ -257,3 +257,20 @@ export async function getGame(gameId: string): Promise<GameDocument | null> {
   if (!snap.exists()) return null;
   return toGameDocument(snap.id, snap.data() as Record<string, unknown>);
 }
+
+/**
+ * Reads the game straight from the server, bypassing the local cache and the
+ * real-time listener. Used as a watchdog when the listener may have gone quiet
+ * (backgrounded tab, sleeping phone, dropped connection).
+ *
+ * A read-only transaction is used on purpose: getDocFromServer() rides the same
+ * watch stream as onSnapshot, so it stalls exactly when the listener does.
+ */
+export async function fetchGameFromServer(gameId: string): Promise<GameDocument | null> {
+  const ref = doc(db, GAMES, gameId);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists()) return null;
+    return toGameDocument(snap.id, snap.data() as Record<string, unknown>);
+  });
+}
