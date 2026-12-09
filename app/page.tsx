@@ -6,13 +6,18 @@ import LobbyForm from '@/components/LobbyForm';
 
 export default function Home() {
   const [playerId, setPlayerId] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
 
   useEffect(() => {
     // Subscribe to Firebase Anonymous Auth — triggers sign-in if not yet authenticated.
     // The UID comes from Firebase, not localStorage, so it cannot be spoofed.
-    return subscribeToPlayerId((uid) => {
-      if (uid) setPlayerId(uid);
-    });
+    return subscribeToPlayerId(
+      (uid) => {
+        setPlayerId(uid);
+        setAuthError(null);
+      },
+      setAuthError
+    );
   }, []);
 
   return (
@@ -64,6 +69,10 @@ export default function Home() {
       {/* Form */}
       {playerId ? (
         <LobbyForm playerId={playerId} />
+      ) : authError ? (
+        <div className="max-w-sm border border-dp-hit/50 bg-dp-hit/10 text-dp-hit px-3 py-2 text-xs font-mono">
+          ⚠ {authError}
+        </div>
       ) : (
         <div className="text-dp-text/40 text-xs font-mono animate-pulse">
           SYNCING NEURAL ID...

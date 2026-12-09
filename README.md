@@ -66,7 +66,7 @@ lib/                        # Utilities and business logic
   firebase.ts               # Firebase app initialization
   firestore.ts              # Firestore CRUD operations
   gameLogic.ts              # Game rules, win conditions, shot resolution
-  uuid.ts                   # Player UUID generation/storage (localStorage)
+  uuid.ts                   # Player identity via Firebase Anonymous Auth
 types/
   game.ts                   # TypeScript interfaces for game state
 ```
@@ -102,8 +102,9 @@ Each player places all 5 cores on their 10x10 grid before the battle begins:
 
 ## Architecture Notes
 
-- **Player identity** is UUID-based (no authentication). Two players on the same browser share the same UUID — use different browsers or incognito mode for local testing.
+- **Player identity** comes from Firebase Anonymous Auth — **Anonymous sign-in must be enabled** in Firebase Console → Authentication → Sign-in method. Two tabs in the same browser share one identity; use a second browser or incognito window for local testing.
 - **All game state** lives in Firestore. Components subscribe to real-time updates via Firestore listeners.
-- **Firestore security rules** (`firestore.rules`) currently allow all reads/writes — tighten before production.
+- **Firestore security rules** (`firestore.rules`) require auth, let only participants write, and keep boards private. Deploy them with `npx firebase-tools deploy --only firestore:rules --project <your-project-id>` after any change.
+- **Local testing** without a Firebase project: run `npx firebase-tools emulators:start --only auth,firestore --project demo-warp`, then start the app with `NEXT_PUBLIC_USE_FIREBASE_EMULATOR=true NEXT_PUBLIC_FIREBASE_PROJECT_ID=demo-warp NEXT_PUBLIC_FIREBASE_API_KEY=fake npm run dev`.
 - **Path alias** `@/*` maps to the project root (configured in `tsconfig.json`).
 - **Fonts**: Orbitron for display text, Share Tech Mono for monospace.

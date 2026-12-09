@@ -1,32 +1,57 @@
 import { signInAnonymously, onAuthStateChanged, User } from 'firebase/auth';
-import { auth } from '@/lib/firebase';
+import { getClientAuth } from '@/lib/firebase';
 
-/**
- * Signs in anonymously if not already signed in, then returns the Firebase UID.
- * The UID is managed by Firebase Auth — it is NOT stored in localStorage and
- * cannot be spoofed by modifying browser storage.
- */
-export async function getOrCreatePlayerId(): Promise<string> {
-  if (auth.currentUser) return auth.currentUser.uid;
-  const result = await signInAnonymously(auth);
-  return result.user.uid;
+/** Turns a Firebase Auth error into a message a player (or the developer) can act on. */
+export function describeAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/configuration-not-found':
+    case 'auth/operation-not-allowed':
+    case 'auth/admin-restricted-operation':
+      return (
+        'Anonymous sign-in is not enabled for this Firebase project. ' +
+        'Enable it in Firebase Console → Authentication → Sign-in method → Anonymous.'
+      );
+    case 'auth/invalid-api-key':
+    case 'auth/api-key-not-valid.-please-pass-a-valid-api-key.':
+      return 'Firebase API key is missing or invalid. Check the NEXT_PUBLIC_FIREBASE_* environment variables.';
+    case 'auth/network-request-failed':
+      return 'Could not reach Firebase. Check your connection and try again.';
+    default:
+      return error instanceof Error ? error.message : 'Failed to sign in.';
+  }
 }
 
 /**
- * Subscribes to Firebase Auth state. Triggers sign-in if not authenticated.
- * Returns an unsubscribe function.
+ * Subscribes to Firebase Auth state and signs in anonymously if needed.
+ * The UID is issued by Firebase Auth (not localStorage), so it cannot be spoofed.
+ * Calls `onError` with a readable message if sign-in fails, instead of hanging.
  */
-export function subscribeToPlayerId(callback: (uid: string | null) => void): () => void {
+export function subscribeToPlayerId(
+  callback: (uid: string) => void,
+  onError?: (message: string) => void
+): () => void {
+  let auth;
+  try {
+    auth = getClientAuth();
+  } catch (error) {
+    onError?.(describeAuthError(error));
+    return () => {};
+  }
+
   return onAuthStateChanged(auth, async (user: User | null) => {
     if (user) {
       callback(user.uid);
-    } else {
-      try {
-        const result = await signInAnonymously(auth);
-        callback(result.user.uid);
-      } catch {
-        callback(null);
-      }
+      return;
+    }
+    try {
+      await signInAnonymously(auth);
+      // onAuthStateChanged fires again with the new user.
+    } catch (error) {
+      onError?.(describeAuthError(error));
     }
   });
 }
